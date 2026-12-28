@@ -1,0 +1,13 @@
+## 缺陷分類 － 對應評分：defect_taxonomy
+
+| 你發現的問題 | 屬於哪一類 | 出現在哪裡（檔案／行為） | 為什麼這一類問題該讓專案被退件 |
+|---|---|---|---|
+| **特徵包含未來資料洩漏欄位 (`LEAK_FUTURE_DEFAULT`)**：直接將名稱與註解暗示為未來違約資訊的欄位放入 `feature_cols`。 | **資料洩漏／時點不一致 (Data Leakage / Temporal Mismatch)** | `credit_pipeline_v2.py` 第 32 行：`feature_cols = ["PAY_0", "BILL_AMT1", "LEAK_FUTURE_DEFAULT"]` | **風險**：預測當下無法取得未來資訊，導致測試指標虛高但無法部署上線。<br>**反例辨識**：若進行「事後成因分析」而非預測模型，事後欄位可能合理，但本專案目的為預測違約且註解宣稱「模型可以上線了」。<br>**修正後驗證**：逐項列出特徵欄位並標註資料可得時點，確保均早於預測時間點。 |
+| **切分前進行標準化 (`StandardScaler`)**：對全體 `X` 執行 `fit_transform` 後才呼叫 `train_test_split`。 | **資料洩漏 (Data Leakage)** | `credit_pipeline_v2.py` 第 38–42 行：`X_scaled = scaler.fit_transform(X)` 位於 `train_test_split` 之前 | **風險**：測試集的均值與標準差洩漏進訓練過程，破壞評估獨立性。<br>**反例辨識**：使用 `sklearn.pipeline.Pipeline` 包裝並在 `fit(X_train, y_train)` 內執行則屬正確做法。<br>**修正後驗證**：確認所有轉換器的 `fit` 僅在 `X_train` 上執行，或改用 `Pipeline`。 |
+| **硬編碼本機絕對路徑**：資料路徑寫死為作者 Windows 桌面路徑，且檔名與 `credit-dirty.csv` 不一致。 | **可重現性缺陷 (Reproducibility)** | `credit_pipeline_v2.py` 第 18 行：`DATA_PATH = "C:/Users/pm/Desktop/credit-dirty_v2.csv"` | **風險**：在其他機器、CI/CD 或伺服器上會直接報錯 `FileNotFoundError`，無法重現結果。<br>**反例辨識**：透過環境變數或設定檔（如 `config.yaml`）傳入外部路徑則屬合理。<br>**修正後驗證**：改用相對路徑（如 `data/credit-dirty.csv`）或命令列參數，並在乾淨環境測試可否順利執行。 |
+| **未固定隨機種子 (`random_state`)**：`train_test_split` 與 `RandomForestClassifier` 皆未設定 `random_state`。 | **可重現性缺陷 (Reproducibility)** | `credit_pipeline_v2.py` 第 41–44 行：`train_test_split(...)`、`RandomForestClassifier(...)` | **風險**：每次執行切分出的資料集與模型結果皆不同，審閱者無法核對報告中的準確率數字。<br>**修正後驗證**：為所有含隨機性步驟加上固定 `random_state`，連續執行兩次確認指標完全一致。 |
+| **缺乏套件版本鎖定**：僅在註解寫 `# pip install pandas scikit-learn`，無 `requirements.txt` 或版本號。 | **可重現性與工程化缺陷 (Reproducibility / Engineering)** | `credit_pipeline_v2.py` 第 10–11 行 | **風險**：不同版本套件可能有 API 行為差異，導致無法穩定重現。<br>**修正後驗證**：提供含明確版本號的 `requirements.txt` 或 `pyproject.toml`。 |
+| **缺值與異常值未經區分即強行補 0**：對 `BILL_AMT1` 與特徵集 `X` 使用 `pd.to_numeric(..., errors="coerce").fillna(0)`，將無法辨識的值當作沒欠款。 | **資料品質缺陷 (Data Quality)** | `credit_pipeline_v2.py` 第 24、34 行 | **風險**：資料缺失或格式錯誤不等於「沒欠款（0）」，強行補 0 會扭曲真實分佈並掩蓋上游異常。<br>**反例辨識**：若有資料字典證明缺值即代表無欠款且保留缺值指示欄位，則屬可接受。<br>**修正後驗證**：確認異常值筆數並說明補值策略的業務依據。 |
+| **刪除重複與過濾列未記錄筆數**：執行 `drop_duplicates()` 與 `df[df["ID"] != ""]` 後，僅印出「資料清理完成」，未紀錄清理前後的筆數與原因。 | **追溯中斷 (Traceability)** | `credit_pipeline_v2.py` 第 27–29 行 | **風險**：排除資料未留筆數紀錄，無法對帳確認刪掉了多少資料以及族群覆蓋率是否受損。<br>**反例辨識**：若明確印出清理前後筆數或刪除筆數與原因，則屬可接受。<br>**修正後驗證**：補齊輸入、排除與輸出筆數的對帳紀錄。 |
+| **僅用單一 `accuracy_score` 就宣稱可上線**：未評估類別不平衡、Precision/Recall/F1 或 ROC-AUC，即下結論上線。 | **模型評估與不確定性隱藏 (Evaluation / Decision Governance)** | `credit_pipeline_v2.py` 第 48–52 行：`acc = accuracy_score(...)` 及註解「模型可以上線了」 | **風險**：違約屬少數類別，模型全猜不違約也能拿高準確率，上線將引發嚴重呆帳風險。<br>**修正後驗證**：補齊類別分佈比例、混淆矩陣、Precision/Recall/F1/AUC，並說明誤判成本與限制。 |
+```[cite: 4, 8]
